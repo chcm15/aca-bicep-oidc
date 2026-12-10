@@ -1,0 +1,67 @@
+name: deploy
+
+# Só roda à mão. Sem as variáveis do ambiente "dev" configuradas, para no primeiro passo.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: what-if só mostra a diferença; create aplica
+        type: choice
+        options: [what-if, create]
+        default: what-if
+
+permissions:
+  contents: read
+  id-token: write # necessário para o token OIDC que o azure/login troca
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy ${{ inputs.mode }} em dev
+    runs-on: ubuntu-latest
+    # O sujeito do token fica "repo:<dono>/<repo>:environment:dev",
+    # que é o que a credencial federada aceita (ver docs/oidc.md).
+    environment: dev
+    env:
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+    steps:
+      - name: Confere a configuração do ambiente
+        env:
+          CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          missing=0
+          for name in CLIENT_ID TENANT_ID SUBSCRIPTION_ID RESOURCE_GROUP; do
+            if [ -z "${!name}" ]; then
+              echo "::error::variável AZURE_${name} não configurada no ambiente dev"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: actions/checkout@v4
+
+      # Sem segredo de cliente: o GitHub emite um token OIDC de curta duração
+      # e o Entra ID troca por um token de acesso da identidade federada.
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Gera o segredo de demonstração
+        run: |
+          value="$(openssl rand -hex 16)"
+          echo "::add-mask::$value"
+          echo "DEMO_SECRET_VALUE=$value" >> "$GITHUB_ENV"
+
+      - name: Deploy (${{ inputs.mode }})
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          az bicep install
+          bash scripts/deploy.sh "$MODE"

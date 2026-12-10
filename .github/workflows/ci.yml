@@ -1,0 +1,69 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bicep:
+    name: bicep build, lint e regras do template
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instala o Bicep CLI
+        run: |
+          az bicep install
+          az bicep version
+
+      - name: Build do template
+        run: az bicep build --file infra/main.bicep --outfile build/main.json
+
+      - name: Build do arquivo de parâmetros
+        run: az bicep build-params --file infra/main.bicepparam --outfile build/main.parameters.json
+
+      - name: Lint de todos os arquivos (regras como erro no bicepconfig.json)
+        run: |
+          set -euo pipefail
+          for file in infra/*.bicep infra/modules/*.bicep infra/*.bicepparam; do
+            echo "::group::$file"
+            az bicep lint --file "$file"
+            echo "::endgroup::"
+          done
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Regras de segurança no ARM gerado
+        run: python -m unittest discover -s tests -v
+
+      - name: Nenhum GUID ou IP que pareça real
+        run: python scripts/check_no_real_ids.py
+
+  workflows:
+    name: actionlint nos workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: actionlint
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color
+
+  secret-scan:
+    name: Varredura de segredos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
