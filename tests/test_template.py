@@ -7,6 +7,7 @@ que o linter não conhece. Rode depois de `az bicep build --file infra/main.bice
 
 import json
 import pathlib
+import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -22,15 +23,29 @@ BROAD_ROLES = {
 }
 
 
+VARIABLE_REF = re.compile(r"^\[variables\('([^']+)'\)\]$")
+
+
 def walk_resources(template):
-    """Percorre recursos de todos os módulos (deployments aninhados)."""
+    """Percorre recursos de todos os módulos (deployments aninhados).
+
+    Devolve pares (recurso, template dono), para resolver variáveis do módulo.
+    """
     resources = template.get("resources", {})
     items = resources.values() if isinstance(resources, dict) else resources
     for resource in items:
-        yield resource
+        yield resource, template
         nested = resource.get("properties", {}).get("template")
         if resource.get("type") == "Microsoft.Resources/deployments" and nested:
             yield from walk_resources(nested)
+
+
+def resolve(value, template):
+    """Troca "[variables('x')]" pela expressão da variável no mesmo template."""
+    match = VARIABLE_REF.match(value)
+    if match:
+        return template.get("variables", {}).get(match.group(1), value)
+    return value
 
 
 class TemplateRules(unittest.TestCase):
@@ -39,12 +54,12 @@ class TemplateRules(unittest.TestCase):
         if not COMPILED.exists():
             raise unittest.SkipTest("rode o bicep build antes (build/main.json)")
         cls.template = json.loads(COMPILED.read_text(encoding="utf-8"))
-        cls.resources = list(walk_resources(cls.template))
+        cls.pairs = list(walk_resources(cls.template))
 
-    def of_type(self, resource_type):
-        found = [r for r in self.resources if r["type"] == resource_type]
+    def of_type(self, resource_type, with_template=False):
+        found = [(r, t) for r, t in self.pairs if r["type"] == resource_type]
         self.assertTrue(found, f"nenhum recurso {resource_type}")
-        return found
+        return found if with_template else [r for r, _ in found]
 
     def test_secret_parameter_is_secure(self):
         param = self.template["parameters"]["demoSecretValue"]
@@ -77,9 +92,9 @@ class TemplateRules(unittest.TestCase):
             self.assertIs(ingress["allowInsecure"], False)
 
     def test_app_identity_gets_only_secret_reader_role(self):
-        assignments = self.of_type("Microsoft.Authorization/roleAssignments")
-        for assignment in assignments:
-            role = assignment["properties"]["roleDefinitionId"]
+        assignments = self.of_type("Microsoft.Authorization/roleAssignments", True)
+        for assignment, template in assignments:
+            role = resolve(assignment["properties"]["roleDefinitionId"], template)
             self.assertIn(KV_READER_ROLE, role)
             for broad in BROAD_ROLES:
                 self.assertNotIn(broad, role)
