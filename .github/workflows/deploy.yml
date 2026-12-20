@@ -43,7 +43,7 @@ jobs:
           done
           exit "$missing"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Sem segredo de cliente: o GitHub emite um token OIDC de curta duração
       # e o Entra ID troca por um token de acesso da identidade federada.
